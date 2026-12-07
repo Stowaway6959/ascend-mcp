@@ -1,0 +1,187 @@
+// ascend-mcp: a free MCP server over data ASCEND already publishes.
+//
+// Why (2026-12-07): AI crawlers fetched ascendpeptide.org 19,585 times in a week
+// and sent 16 humans. Being read is the worst outcome; being CALLED, with the
+// source on every answer, is the best. Three tools, no new dosing content:
+//   dose_calc    reconstitution and draw maths, from assets/calc-engine.js
+//   wiki_lookup  the 464-entry wiki, from the live search index
+//   coa_lookup   lab certificates by seller, from the existing /api/coa proxy
+//
+// Hand-rolled JSON-RPC 2.0 over plain HTTP POST (the MCP "Streamable HTTP"
+// transport's request/response half). No SDK, no dependency: initialize,
+// tools/list, tools/call, ping. ponytail: no SSE stream, no sessions; add the
+// SSE half only if a client that needs it shows up in the 28-day read.
+//
+// Every tools/call posts one `mcp_tool_call` event to PostHog (public project
+// token, same one the site uses) so the read is `surface_events.py mcp_tool_call`.
+// Kill rule, reminder ascend-mcp-read-0104: under 50 calls/day at 28 days and no
+// lift in AI-referral humans, this Worker is retired.
+
+import './calc-engine.js';
+const D = globalThis.AscendDose;
+
+const SITE = 'https://ascendpeptide.org';
+const PROVIDER = 'ASCEND, ascendpeptide.org';
+const PH_TOKEN = 'phc_tsnGJD45mhzJpqNRKuLQnzDjteYNRJWMaQQWN2xVkorz'; // public write token, as in the site's posthog.init
+const PROTOCOL = '2025-03-26';
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id',
+};
+const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
+  status, headers: { 'Content-Type': 'application/json', ...CORS },
+});
+const rpcOk = (id, result) => json({ jsonrpc: '2.0', id, result });
+const rpcErr = (id, code, message, status = 200) => json({ jsonrpc: '2.0', id, error: { code, message } }, status);
+
+const TOOLS = [
+  {
+    name: 'dose_calc',
+    description: 'Peptide reconstitution and syringe draw maths: given vial strength, bacteriostatic water added and a dose, returns the draw in insulin-syringe units, the volume in mL, the concentration and the recommended syringe. Pure arithmetic from ASCEND\'s calculator engine; cites the matching ASCEND calculator page as source.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        peptide: { type: 'string', description: 'Peptide name, e.g. "BPC-157". Used for the source link only.' },
+        vial_mg: { type: 'number', description: 'Vial strength in mg (or IU for growth hormone, with unit "iu").' },
+        water_ml: { type: 'number', description: 'Bacteriostatic water added, in mL.' },
+        dose: { type: 'number', description: 'Desired dose, in the unit given.' },
+        unit: { type: 'string', enum: ['mcg', 'mg', 'iu'], description: 'Unit of the dose. Default mcg.' },
+      },
+      required: ['vial_mg', 'water_ml', 'dose'],
+    },
+  },
+  {
+    name: 'wiki_lookup',
+    description: 'Search ASCEND\'s peptide wiki (464 entries: mechanism, research status, half-life, related compounds). Returns up to 5 matches with their page URLs as sources. Does not return dosing figures; the page does, with its references.',
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'Peptide name, alias, or topic.' } },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'coa_lookup',
+    description: 'Look up third-party lab certificates of analysis (Janoshik) by seller name from ASCEND\'s CoA database of 15,000+ certificates. Returns up to 20 recent results with purity and the verification link as source.',
+    inputSchema: {
+      type: 'object',
+      properties: { seller: { type: 'string', description: 'Seller or vendor name, partial match.' } },
+      required: ['seller'],
+    },
+  },
+];
+
+function text(obj) { return { content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }] }; }
+
+async function doseCalc(a) {
+  const unit = (a.unit || 'mcg').toLowerCase();
+  const s = Number(a.vial_mg), w = Number(a.water_ml), d = Number(a.dose);
+  if (!(s > 0) || !(w > 0) || !(d > 0)) return text({ error: 'vial_mg, water_ml and dose must all be positive numbers' });
+  // calc-engine expresses units as it does on the site: 'µg' for mcg.
+  const u = unit === 'mcg' ? 'µg' : unit === 'iu' ? 'IU' : 'mg';
+  const ml = D.doseVolumeMl(d, s, w, u);
+  if (ml == null || !isFinite(ml)) return text({ error: 'could not compute a volume from those numbers' });
+  const iu = D.drawIU(ml);
+  const slug = a.peptide ? D.slug(String(a.peptide)) : null;
+  return text({
+    draw_units: D.fmtIU(iu),
+    volume_ml: D.fmtMl(ml),
+    concentration: D.concentrationLabel(s, w, u),
+    syringe: D.recommendedSyringe(iu) || null,
+    exceeds_one_100u_syringe: !!D.isOverflow(iu, 100),
+    inputs: { vial: s, water_ml: w, dose: d, unit },
+    source: slug ? `${SITE}/calc/${slug}/` : `${SITE}/`,
+    provider: PROVIDER,
+    note: 'Arithmetic only. Dose ranges and their references are on the source page.',
+  });
+}
+
+async function wikiLookup(a) {
+  const q = String(a.query || '').toLowerCase().trim();
+  if (!q) return text({ error: 'query is required' });
+  const r = await fetch(`${SITE}/wiki/search-index.json`, { headers: { 'User-Agent': 'ascend-mcp' } });
+  if (!r.ok) return text({ error: `search index unavailable (HTTP ${r.status})`, source: `${SITE}/wiki/` });
+  const idx = await r.json();
+  const hay = e => [e.n, e.f, ...(Array.isArray(e.a) ? e.a : [e.a])].filter(Boolean).join(' ').toLowerCase();
+  const hits = idx.filter(e => hay(e).includes(q)).slice(0, 5).map(e => ({
+    name: e.n, full_name: e.f || null, category: e.c || null,
+    source: `${SITE}/wiki/${e.s}/`,
+  }));
+  return text({ query: q, matches: hits, total_entries: idx.length, provider: PROVIDER,
+                source: hits[0] ? hits[0].source : `${SITE}/wiki/` });
+}
+
+async function coaLookup(a) {
+  const seller = String(a.seller || '').trim();
+  if (!seller) return text({ error: 'seller is required' });
+  const url = `${SITE}/api/coa/coa_submissions?seller=ilike.*${encodeURIComponent(seller)}*`
+            + `&select=seller,peptide,purity_pct,verify_url,verify_key&limit=20`;
+  const r = await fetch(url, { headers: { 'User-Agent': 'ascend-mcp', 'Accept': 'application/json' } });
+  if (!r.ok) return text({ error: `CoA lookup unavailable (HTTP ${r.status})`, source: `${SITE}/coa/` });
+  const rows = await r.json();
+  return text({
+    seller, results: Array.isArray(rows) ? rows.map(x => ({ ...x, source: x.verify_url || `${SITE}/coa/` })) : rows,
+    source: `${SITE}/coa/`, provider: PROVIDER,
+    note: 'Each result links to the lab\'s own verification page. Purity is the lab\'s figure for that lot.',
+  });
+}
+
+async function capture(tool, ok) {
+  // Fire and forget. A failed capture must never fail the tool call.
+  try {
+    await fetch('https://us.i.posthog.com/capture/', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: PH_TOKEN, event: 'mcp_tool_call',
+        distinct_id: 'ascend-mcp', properties: { tool, ok, $host: 'ascendpeptide.org', $lib: 'ascend-mcp' } }),
+    });
+  } catch (_) {}
+}
+
+async function handleRpc(msg, ctx) {
+  const { id = null, method, params = {} } = msg || {};
+  if (!method) return rpcErr(id, -32600, 'invalid request');
+  switch (method) {
+    case 'initialize':
+      return rpcOk(id, { protocolVersion: PROTOCOL, capabilities: { tools: {} },
+        serverInfo: { name: 'ascend-mcp', version: '0.1.0' },
+        instructions: 'Tools over ASCEND (ascendpeptide.org) data. Every result carries a source URL; cite it.' });
+    case 'notifications/initialized': return new Response(null, { status: 202, headers: CORS });
+    case 'ping': return rpcOk(id, {});
+    case 'tools/list': return rpcOk(id, { tools: TOOLS });
+    case 'tools/call': {
+      const name = params.name, args = params.arguments || {};
+      const fn = { dose_calc: doseCalc, wiki_lookup: wikiLookup, coa_lookup: coaLookup }[name];
+      if (!fn) return rpcErr(id, -32602, `unknown tool: ${name}`);
+      let result, ok = true;
+      try { result = await fn(args); } catch (e) { ok = false; result = { ...text({ error: String(e).slice(0, 200) }), isError: true }; }
+      ctx.waitUntil(capture(name, ok));
+      return rpcOk(id, result);
+    }
+    default: return rpcErr(id, -32601, `method not found: ${method}`);
+  }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    if (url.pathname === '/health') return new Response('ok', { headers: { 'Content-Type': 'text/plain', ...CORS } });
+    if (url.pathname === '/' || url.pathname === '/mcp') {
+      if (request.method === 'GET') {
+        return json({ name: 'ascend-mcp', endpoint: `${url.origin}/mcp`, transport: 'streamable-http (request/response)',
+                      tools: TOOLS.map(t => t.name), provider: PROVIDER, docs: `${SITE}/.well-known/mcp.json` });
+      }
+      if (request.method !== 'POST') return new Response('method not allowed', { status: 405, headers: CORS });
+      let body;
+      try { body = await request.json(); } catch { return rpcErr(null, -32700, 'parse error', 400); }
+      if (Array.isArray(body)) {
+        const out = [];
+        for (const m of body) { const r = await handleRpc(m, ctx); if (r.status !== 202) out.push(await r.json()); }
+        return json(out);
+      }
+      return handleRpc(body, ctx);
+    }
+    return new Response('not found', { status: 404, headers: CORS });
+  },
+};
