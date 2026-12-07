@@ -115,7 +115,7 @@ async function wikiLookup(a) {
 async function coaLookup(a) {
   const seller = String(a.seller || '').trim();
   if (!seller) return text({ error: 'seller is required' });
-  const url = `${SITE}/api/coa/coa_submissions?seller=ilike.*${encodeURIComponent(seller)}*`
+  const url = `${SITE}/api/coa/rest/v1/coa_submissions?seller=ilike.*${encodeURIComponent(seller)}*`
             + `&select=seller,peptide,purity_pct,verify_url,verify_key&limit=20`;
   const r = await fetch(url, { headers: { 'User-Agent': 'ascend-mcp', 'Accept': 'application/json' } });
   if (!r.ok) return text({ error: `CoA lookup unavailable (HTTP ${r.status})`, source: `${SITE}/coa/` });
