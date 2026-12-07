@@ -112,12 +112,19 @@ async function wikiLookup(a) {
                 source: hits[0] ? hits[0].source : `${SITE}/wiki/` });
 }
 
-async function coaLookup(a) {
+async function coaLookup(a, env) {
   const seller = String(a.seller || '').trim();
   if (!seller) return text({ error: 'seller is required' });
-  const url = `${SITE}/api/coa/rest/v1/coa_submissions?seller=ilike.*${encodeURIComponent(seller)}*`
+  // The site's /api/coa proxy sits behind a Cloudflare bot challenge, which answers a
+  // Worker (or curl) with a 403 "Just a moment" page. So read the table the way the
+  // proxy does: service key from a Worker secret (set once with
+  // `wrangler secret put SUPA_KEY`), and the proxy's own public filter applied here:
+  // approved and pending are public on /coa/, rejected never is.
+  if (!env || !env.SUPA_KEY) return text({ error: 'CoA lookup not configured on this server yet', source: `${SITE}/coa/`, provider: PROVIDER });
+  const url = `https://apaagcvwvzpqhfdywhor.supabase.co/rest/v1/coa_submissions`
+            + `?seller=ilike.*${encodeURIComponent(seller)}*&status=neq.rejected`
             + `&select=seller,peptide,purity_pct,verify_url,verify_key&limit=20`;
-  const r = await fetch(url, { headers: { 'User-Agent': 'ascend-mcp', 'Accept': 'application/json' } });
+  const r = await fetch(url, { headers: { apikey: env.SUPA_KEY, Authorization: `Bearer ${env.SUPA_KEY}`, Accept: 'application/json' } });
   if (!r.ok) return text({ error: `CoA lookup unavailable (HTTP ${r.status})`, source: `${SITE}/coa/` });
   const rows = await r.json();
   return text({
@@ -154,7 +161,7 @@ async function handleRpc(msg, ctx) {
       const fn = { dose_calc: doseCalc, wiki_lookup: wikiLookup, coa_lookup: coaLookup }[name];
       if (!fn) return rpcErr(id, -32602, `unknown tool: ${name}`);
       let result, ok = true;
-      try { result = await fn(args); } catch (e) { ok = false; result = { ...text({ error: String(e).slice(0, 200) }), isError: true }; }
+      try { result = await fn(args, ctx.env); } catch (e) { ok = false; result = { ...text({ error: String(e).slice(0, 200) }), isError: true }; }
       ctx.waitUntil(capture(name, ok));
       return rpcOk(id, result);
     }
@@ -177,10 +184,10 @@ export default {
       try { body = await request.json(); } catch { return rpcErr(null, -32700, 'parse error', 400); }
       if (Array.isArray(body)) {
         const out = [];
-        for (const m of body) { const r = await handleRpc(m, ctx); if (r.status !== 202) out.push(await r.json()); }
+        for (const m of body) { const r = await handleRpc(m, { waitUntil: p => ctx.waitUntil(p), env }); if (r.status !== 202) out.push(await r.json()); }
         return json(out);
       }
-      return handleRpc(body, ctx);
+      return handleRpc(body, { waitUntil: p => ctx.waitUntil(p), env });
     }
     return new Response('not found', { status: 404, headers: CORS });
   },
