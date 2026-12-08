@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Stowaway6959/ascend-mcp",
-  "description": "Peptide reconstitution maths, a 464-entry peptide wiki, and 15,000+ third-party lab certificates by seller, from ASCEND (ascendpeptide.org). Every result cites its source URL.",
+  "description": "Peptide reconstitution maths, a peptide wiki, and lab certificates by seller, with sources.",
   "version": "0.1.0",
   "websiteUrl": "https://ascendpeptide.org/.well-known/mcp.json",
   "repository": {
