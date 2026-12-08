@@ -10,7 +10,7 @@ A free [MCP](https://modelcontextprotocol.io) server over data that [ASCEND](htt
 |---|---|---|
 | `dose_calc` | reconstitution and syringe-draw maths (units, mL, concentration, syringe) from ASCEND's calculator engine | the matching `/calc/<peptide>/` page |
 | `wiki_lookup` | up to 5 matches from the 464-entry peptide wiki (name, category) | each entry's `/wiki/<slug>/` page |
-| `coa_lookup` | recent third-party lab certificates by seller from a database of 15,000+ | the lab's own verification link |
+| `coa_lookup` | third-party lab certificates from a database of 15,000+, by seller or brand, lot or batch number, lab task number, verification key, or peptide (the same fields the site's own /coa/ search uses) | the lab's own verification link |
 
 No dosing recommendations are generated; dose ranges and their references live on the cited pages.
 

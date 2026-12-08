@@ -63,11 +63,16 @@ const TOOLS = [
   },
   {
     name: 'coa_lookup',
-    description: 'Look up third-party lab certificates of analysis (Janoshik) by seller name from ASCEND\'s CoA database of 15,000+ certificates. Returns up to 20 recent results with purity and the verification link as source.',
+    description: 'Look up third-party lab certificates of analysis (Janoshik and others) in ASCEND\'s CoA database of 15,000+ certificates. Search by seller or brand name, lot or batch number, lab task number, verification key, or peptide name, exactly as the site\'s own /coa/ search does. Returns up to 20 recent results with purity and the lab\'s verification link as source.',
     inputSchema: {
       type: 'object',
-      properties: { seller: { type: 'string', description: 'Seller or vendor name, partial match.' } },
-      required: ['seller'],
+      properties: {
+        seller: { type: 'string', description: 'Seller, vendor or brand name, partial match.' },
+        batch_number: { type: 'string', description: 'Lot or batch number printed on the vial or certificate, partial match.' },
+        task_number: { type: 'string', description: 'Lab task number (Janoshik), with or without the # prefix.' },
+        verify_key: { type: 'string', description: 'Verification key from the certificate (10 to 16 letters and digits).' },
+        peptide: { type: 'string', description: 'Peptide name, partial match. Narrows any of the above, or searches alone.' },
+      },
     },
   },
 ];
@@ -113,22 +118,28 @@ async function wikiLookup(a) {
 }
 
 async function coaLookup(a, env) {
-  const seller = String(a.seller || '').trim();
-  if (!seller) return text({ error: 'seller is required' });
+  const like = v => `ilike.*${encodeURIComponent(String(v).trim())}*`;
+  const f = [];
+  if (a.seller) f.push(`seller=${like(a.seller)}`);
+  if (a.batch_number) f.push(`batch_number=${like(a.batch_number)}`);
+  if (a.task_number) f.push(`task_number=${like(String(a.task_number).replace(/^#/, ''))}`);
+  if (a.verify_key) f.push(`verify_key=ilike.${encodeURIComponent(String(a.verify_key).trim())}`);
+  if (a.peptide) f.push(`peptide_name=${like(a.peptide)}`);
+  if (!f.length) return text({ error: 'give at least one of: seller, batch_number, task_number, verify_key, peptide' });
   // The site's /api/coa proxy sits behind a Cloudflare bot challenge, which answers a
   // Worker (or curl) with a 403 "Just a moment" page. So read the table the way the
   // proxy does: service key from a Worker secret (set once with
   // `wrangler secret put SUPA_KEY`), and the proxy's own public filter applied here:
   // approved and pending are public on /coa/, rejected never is.
   if (!env || !env.SUPA_KEY) return text({ error: 'CoA lookup not configured on this server yet', source: `${SITE}/coa/`, provider: PROVIDER });
-  const url = `https://apaagcvwvzpqhfdywhor.supabase.co/rest/v1/coa_submissions`
-            + `?seller=ilike.*${encodeURIComponent(seller)}*&status=neq.rejected`
-            + `&select=seller,peptide_name,purity_pct,lab_name,test_date,verify_url,verify_key&order=test_date.desc.nullslast&limit=20`;
+  const url = `https://apaagcvwvzpqhfdywhor.supabase.co/rest/v1/coa_submissions?${f.join('&')}&status=neq.rejected`
+            + `&select=seller,peptide_name,batch_number,task_number,verify_key,purity_pct,lab_name,test_date,verify_url&order=test_date.desc.nullslast&limit=20`;
   const r = await fetch(url, { headers: { apikey: env.SUPA_KEY, Authorization: `Bearer ${env.SUPA_KEY}`, Accept: 'application/json' } });
   if (!r.ok) return text({ error: `CoA lookup unavailable (HTTP ${r.status})`, source: `${SITE}/coa/` });
   const rows = await r.json();
+  const q = Object.fromEntries(['seller','batch_number','task_number','verify_key','peptide'].filter(k => a[k]).map(k => [k, a[k]]));
   return text({
-    seller, results: Array.isArray(rows) ? rows.map(x => ({ ...x, source: x.verify_url || `${SITE}/coa/` })) : rows,
+    query: q, results: Array.isArray(rows) ? rows.map(x => ({ ...x, source: x.verify_url || `${SITE}/coa/` })) : rows,
     source: `${SITE}/coa/`, provider: PROVIDER,
     note: 'Each result links to the lab\'s own verification page. Purity is the lab\'s figure for that lot.',
   });
