@@ -123,7 +123,7 @@ async function coaLookup(a, env) {
   if (!env || !env.SUPA_KEY) return text({ error: 'CoA lookup not configured on this server yet', source: `${SITE}/coa/`, provider: PROVIDER });
   const url = `https://apaagcvwvzpqhfdywhor.supabase.co/rest/v1/coa_submissions`
             + `?seller=ilike.*${encodeURIComponent(seller)}*&status=neq.rejected`
-            + `&select=seller,peptide,purity_pct,verify_url,verify_key&limit=20`;
+            + `&select=seller,peptide_name,purity_pct,lab_name,test_date,verify_url,verify_key&order=test_date.desc.nullslast&limit=20`;
   const r = await fetch(url, { headers: { apikey: env.SUPA_KEY, Authorization: `Bearer ${env.SUPA_KEY}`, Accept: 'application/json' } });
   if (!r.ok) return text({ error: `CoA lookup unavailable (HTTP ${r.status})`, source: `${SITE}/coa/` });
   const rows = await r.json();
