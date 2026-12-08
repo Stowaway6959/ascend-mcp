@@ -5,6 +5,16 @@
   "description": "Peptide maths, a peptide wiki, lab certificates by seller, and a dog and cat dose reference. Cited.",
   "version": "0.2.1",
   "websiteUrl": "https://ascendpeptide.org/.well-known/mcp.json",
+  "icons": [
+    {
+      "src": "https://ascendpeptide.org/assets/favicons/favicon-180x180.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ],
+      "theme": "light"
+    }
+  ],
   "repository": {
     "url": "https://github.com/Stowaway6959/ascend-mcp",
     "source": "github"
