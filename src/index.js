@@ -39,6 +39,8 @@ const rpcErr = (id, code, message, status = 200) => json({ jsonrpc: '2.0', id, e
 const TOOLS = [
   {
     name: 'dose_calc',
+    title: 'Peptide dose and syringe draw',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description: 'Peptide reconstitution and syringe draw maths: given vial strength, bacteriostatic water added and a dose, returns the draw in insulin-syringe units, the volume in mL, the concentration and the recommended syringe. Pure arithmetic from ASCEND\'s calculator engine; cites the matching ASCEND calculator page as source.',
     inputSchema: {
       type: 'object',
@@ -54,6 +56,8 @@ const TOOLS = [
   },
   {
     name: 'wiki_lookup',
+    title: 'Peptide wiki search',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description: 'Search ASCEND\'s peptide wiki (464 entries: mechanism, research status, half-life, related compounds). Returns up to 5 matches with their page URLs as sources. Does not return dosing figures; the page does, with its references.',
     inputSchema: {
       type: 'object',
@@ -63,6 +67,8 @@ const TOOLS = [
   },
   {
     name: 'coa_lookup',
+    title: 'Lab certificate lookup',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description: 'Look up third-party lab certificates of analysis (Janoshik and others) in ASCEND\'s CoA database of 15,000+ certificates. Search by seller or brand name, lot or batch number, lab task number, verification key, or peptide name, exactly as the site\'s own /coa/ search does. Returns up to 20 recent results with purity and the lab\'s verification link as source.',
     inputSchema: {
       type: 'object',
@@ -77,6 +83,8 @@ const TOOLS = [
   },
   {
     name: 'pet_dose_lookup',
+    title: 'Dog and cat dose reference',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description: 'Veterinary dose REFERENCE for about 60 common drugs at dog and cat (antihistamines, antacids, common OTC and prescription drugs), from VetDose (vetdose.app): mg per kg range, the typical dose as published, frequency, contraindications, and the cited veterinary source. Reference figures only, not a prescription; cites the VetDose page as source.',
     inputSchema: {
       type: 'object',
@@ -200,7 +208,7 @@ async function handleRpc(msg, ctx) {
   switch (method) {
     case 'initialize':
       return rpcOk(id, { protocolVersion: PROTOCOL, capabilities: { tools: {} },
-        serverInfo: { name: 'ascend-mcp', version: '0.1.0' },
+        serverInfo: { name: 'ascend-mcp', title: 'ASCEND peptide, lab and pet dose tools', version: '0.2.1' },
         instructions: 'Tools over ASCEND (ascendpeptide.org) data. Every result carries a source URL; cite it.' });
     case 'notifications/initialized': return new Response(null, { status: 202, headers: CORS });
     case 'ping': return rpcOk(id, {});
