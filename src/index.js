@@ -75,6 +75,18 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'pet_dose_lookup',
+    description: 'Veterinary dose REFERENCE for about 60 common drugs at dog and cat (antihistamines, antacids, common OTC and prescription drugs), from VetDose (vetdose.app): mg per kg range, the typical dose as published, frequency, contraindications, and the cited veterinary source. Reference figures only, not a prescription; cites the VetDose page as source.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Drug or brand name, e.g. "Benadryl", "diphenhydramine", "famotidine".' },
+        species: { type: 'string', enum: ['dog', 'cat'], description: 'Optional. Omit for both.' },
+      },
+      required: ['query'],
+    },
+  },
 ];
 
 function text(obj) { return { content: [{ type: 'text', text: JSON.stringify(obj, null, 2) }] }; }
@@ -145,6 +157,32 @@ async function coaLookup(a, env) {
   });
 }
 
+async function petDoseLookup(a) {
+  const q = String(a.query || '').toLowerCase().trim();
+  if (!q) return text({ error: 'query is required' });
+  const sp = a.species && ['dog', 'cat'].includes(String(a.species).toLowerCase()) ? String(a.species).toLowerCase() : null;
+  const r = await fetch('https://vetdose.app/meds.json', { headers: { 'User-Agent': 'ascend-mcp' } });
+  if (!r.ok) return text({ error: `VetDose data unavailable (HTTP ${r.status})`, source: 'https://vetdose.app/dose/' });
+  const raw = await r.json();
+  const meds = Array.isArray(raw) ? raw : (raw.meds || Object.values(raw));
+  const hay = m => [m.id, m.name, ...(Array.isArray(m.brands) ? m.brands : [m.brands])].filter(Boolean).join(' ').toLowerCase();
+  const hits = meds.filter(m => hay(m).includes(q)).slice(0, 3).map(m => {
+    const out = { name: m.name, brands: m.brands, category: m.category };
+    if (!sp || sp === 'dog') out.dog = m.dog || null;
+    if (!sp || sp === 'cat') out.cat = m.cat || null;
+    out.contraindications = m.contraindications || null;
+    out.source_name = m.source || null;
+    out.source_verdict = m.source_verdict || null;
+    out.source = `https://vetdose.app/dose/${m.id}/`;
+    return out;
+  });
+  return text({
+    query: q, species: sp || 'both', matches: hits, provider: 'VetDose (vetdose.app), an ASCEND project',
+    source: hits[0] ? hits[0].source : 'https://vetdose.app/dose/',
+    note: 'Reference figures from the cited veterinary source as published on VetDose. Not a prescription; confirm with a veterinarian for the animal in front of you.',
+  });
+}
+
 async function capture(tool, ok) {
   // Fire and forget. A failed capture must never fail the tool call.
   try {
@@ -169,7 +207,7 @@ async function handleRpc(msg, ctx) {
     case 'tools/list': return rpcOk(id, { tools: TOOLS });
     case 'tools/call': {
       const name = params.name, args = params.arguments || {};
-      const fn = { dose_calc: doseCalc, wiki_lookup: wikiLookup, coa_lookup: coaLookup }[name];
+      const fn = { dose_calc: doseCalc, wiki_lookup: wikiLookup, coa_lookup: coaLookup, pet_dose_lookup: petDoseLookup }[name];
       if (!fn) return rpcErr(id, -32602, `unknown tool: ${name}`);
       let result, ok = true;
       try { result = await fn(args, ctx.env); } catch (e) { ok = false; result = { ...text({ error: String(e).slice(0, 200) }), isError: true }; }
